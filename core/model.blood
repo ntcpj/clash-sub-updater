@@ -1,0 +1,105 @@
+namespace clash_sub_core
+
+/// 端口号约束：1..65535（Blood 细化类型在编译期/运行期校验）
+pub type Port = u16 where self >= 1 && self <= 65535
+
+@derive(std.Json, Eq, Show)
+pub enum NodeProtocol {
+    Vmess,
+    Vless,
+    Trojan,
+    Shadowsocks,
+    Hysteria2,
+    Tuic,
+    Socks5,
+    Http,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProxyNode {
+    pub name: str,
+    pub protocol: NodeProtocol,
+    pub server: str,
+    pub port: u16,
+    pub credential: str,
+    pub cipher: str,
+    pub network: str,
+    pub tls: bool,
+    pub sni: str,
+    pub ws_path: str,
+    pub source_tag: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SubUserInfo {
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub total_bytes: u64,
+    pub expire_unix: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SubscriptionSource {
+    pub name: str,
+    pub url: str,
+    pub enabled: bool,
+    pub user_agent: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CrawlSource {
+    pub name: str,
+    pub page_url: str,
+    pub enabled: bool,
+    pub max_links: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UpdateConfig {
+    pub subscriptions: Vec<SubscriptionSource>,
+    pub crawlers: Vec<CrawlSource>,
+    pub output_path: str,
+    pub clash_api_url: str,
+    pub clash_api_secret: str,
+    pub timeout_ms: u64,
+    pub include_keywords: Vec<str>,
+    pub exclude_keywords: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SourceSummary {
+    pub name: str,
+    pub ok: bool,
+    pub node_count: u64,
+    pub user_info: Option<SubUserInfo>,
+    pub error_msg: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UpdateReport {
+    pub total_raw_nodes: u64,
+    pub dedup_nodes: u64,
+    pub filtered_nodes: u64,
+    pub output_path: str,
+    pub clash_reloaded: bool,
+    pub sources: Vec<SourceSummary>,
+    pub updated_at_unix: u64,
+}
+
+impl ProxyNode {
+    /// 生成用于去重的唯一指纹 key
+    pub fn dedup_key(self) -> str {
+        "${self.protocol}:${self.server}:${self.port}:${self.credential}"
+    }
+}
+
+impl SubUserInfo {
+    pub fn remaining_bytes(self) -> u64 {
+        let used = self.upload_bytes + self.download_bytes
+        if self.total_bytes > used {
+            self.total_bytes - used
+        } else {
+            0
+        }
+    }
+}

@@ -1,0 +1,92 @@
+namespace clash_sub_ui
+
+use ui
+use clash_sub_core
+
+pub struct State {
+    pub auto_crawl: bool,
+    pub hot_reload_clash: bool,
+    pub status_text: str,
+    pub node_count: u64,
+    pub is_updating: bool,
+}
+
+pub enum Msg {
+    ToggleAutoCrawl,
+    ToggleHotReload,
+    TriggerUpdate,
+    UpdateFinished(Result<clash_sub_core.UpdateReport, str>),
+}
+
+pub fn init() -> State {
+    State {
+        auto_crawl: true,
+        hot_reload_clash: true,
+        status_text: "就绪：点击下方按钮爬取并更新 Clash 订阅",
+        node_count: 0,
+        is_updating: false,
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .ToggleAutoCrawl => s.auto_crawl = !s.auto_crawl,
+        .ToggleHotReload => s.hot_reload_clash = !s.hot_reload_clash,
+        .TriggerUpdate => {
+            s.is_updating = true
+            s.status_text = "正在拉取订阅与爬取公开节点..."
+        }
+        .UpdateFinished(res) => {
+            s.is_updating = false
+            match res {
+                Ok(report) => {
+                    s.node_count = report.filtered_nodes
+                    s.status_text = "更新成功：共 ${report.filtered_nodes} 个可用节点"
+                }
+                Err(e) => {
+                    s.status_text = "更新失败：${e}"
+                }
+            }
+        }
+    }
+    move cmds
+}
+
+pub fn view(s: &State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { style: ui.Style.dark_surface() }) {
+        mut v => {
+            ui.kit.header(mut v, "hdr", "Clash 订阅爬取更新器 (Blood)", .Dark)
+            ui.kit.switch(
+                mut v,
+                "sw_crawl",
+                "自动爬取公开聚合页节点",
+                s.auto_crawl,
+                .ToggleAutoCrawl,
+                .Dark,
+            )
+            ui.kit.divider_h(mut v, "div1", .Dark)
+            ui.kit.switch(
+                mut v,
+                "sw_reload",
+                "更新后热重载 Clash (127.0.0.1:9090)",
+                s.hot_reload_clash,
+                .ToggleHotReload,
+                .Dark,
+            )
+            ui.kit.divider_h(mut v, "div2", .Dark)
+            ui.kit.text(mut v, "status", &s.status_text, .Dark)
+            ui.kit.button(
+                mut v,
+                "btn_update",
+                if s.is_updating { "更新中..." } else { "立即爬取并更新订阅" },
+                ui.ButtonStyle.primary(),
+                .Dark,
+                .TriggerUpdate,
+            )
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Clock, http.Call, std.tasks.Tasks } {
+    ui.run(init, on, view)
+}

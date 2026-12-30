@@ -1,0 +1,121 @@
+namespace clash_sub_core
+
+test "parse subscription-userinfo header" {
+    let hdr = "upload=1048576; download=2097152; total=10737418240; expire=1893456000"
+    let info = parse_user_info(hdr) ?? {
+        assert false
+        return
+    }
+    assert info.upload_bytes == 1048576
+    assert info.download_bytes == 2097152
+    assert info.total_bytes == 10737418240
+    assert info.expire_unix == 1893456000
+    assert info.remaining_bytes() == 10734272512
+}
+
+test "deduplicate nodes and disambiguate duplicate names" {
+    let n1 = ProxyNode {
+        name: "HK-01",
+        protocol: .Trojan,
+        server: "hk1.example.com",
+        port: 443,
+        credential: "pass1",
+        cipher: "auto",
+        network: "tcp",
+        tls: true,
+        sni: "hk1.example.com",
+        ws_path: "/",
+        source_tag: "subA",
+    }
+    let n1_dup = ProxyNode {
+        name: "HK-01",
+        protocol: .Trojan,
+        server: "hk1.example.com",
+        port: 443,
+        credential: "pass1",
+        cipher: "auto",
+        network: "tcp",
+        tls: true,
+        sni: "hk1.example.com",
+        ws_path: "/",
+        source_tag: "subB",
+    }
+    let n2_same_name = ProxyNode {
+        name: "HK-01",
+        protocol: .Trojan,
+        server: "hk2.example.com",
+        port: 443,
+        credential: "pass2",
+        cipher: "auto",
+        network: "tcp",
+        tls: true,
+        sni: "hk2.example.com",
+        ws_path: "/",
+        source_tag: "subB",
+    }
+
+    let (out, dedup_cnt) = deduplicate_and_filter([n1, n1_dup, n2_same_name], [], ["过期"])
+    assert dedup_cnt == 2
+    assert out.len() == 2
+    assert out[0].name == "HK-01"
+    assert out[1].name == "HK-01 #2"
+}
+
+test "extract subscription links from crawled html page" {
+    let html = "<a href=\"https://example.com/api/v1/client/subscribe?token=abc\">Sub</a> https://raw.githubusercontent.com/user/repo/main/clash.yaml"
+    let links = extract_links_from_page(html, 10)
+    assert links.len() == 2
+}
+
+test "write clash yaml atomically with MemFs" {
+    provide { std.sys.MemFs } {
+        let node = ProxyNode {
+            name: "SG-01",
+            protocol: .Hysteria2,
+            server: "sg.example.com",
+            port: 8443,
+            credential: "hy2pass",
+            cipher: "auto",
+            network: "udp",
+            tls: true,
+            sni: "sg.example.com",
+            ws_path: "/",
+            source_tag: "test",
+        }
+        let yaml_body = render_clash_yaml([node])
+        write_clash_config("clash_test.yaml", &yaml_body)?
+        let saved = std.sys.Fs.read_text("clash_test.yaml") ?? ""
+        assert saved.contains("external-controller: 127.0.0.1:9090")
+        assert saved.contains("type: hysteria2")
+        assert saved.contains("SG-01")
+    }
+}
+
+test "remaining_bytes never underflows" (seed: u64, mut random: std.Tape) {
+    let up = random.pick(1_000_000)
+    let down = random.pick(1_000_000)
+    let total = random.pick(2_000_000)
+    let info = SubUserInfo {
+        upload_bytes: up,
+        download_bytes: down,
+        total_bytes: total,
+        expire_unix: 0,
+    }
+    let rem = info.remaining_bytes()
+    assert rem <= total
+}
+
+test "parse tuic share link and render ws-opts" {
+    let raw = "tuic://uuid-123:pass@tuic.example.com:8443?sni=tuic.example.com#TUIC-JP\nvless://uuid-456@ws.example.com:443?type=ws&path=/ws&sni=cdn.example.com#VLESS-WS"
+    let nodes = parse_share_links(raw, "crawl")
+    assert nodes.len() == 2
+    assert nodes[0].protocol == .Tuic
+    let yaml_out = render_clash_yaml(nodes)
+    assert yaml_out.contains("type: tuic")
+    assert yaml_out.contains("ws-opts:")
+}
+
+test "empty node list falls back to DIRECT in proxy-groups" {
+    let yaml_out = render_clash_yaml([])
+    assert yaml_out.contains("- DIRECT")
+}

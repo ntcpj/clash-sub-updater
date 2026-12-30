@@ -1,0 +1,395 @@
+namespace clash_sub_core
+
+use regex
+
+/// 解析 Clash/机场返回的 `subscription-userinfo` 响应头
+/// 格式示例: `upload=12345; download=67890; total=107374182400; expire=1798761600`
+pub fn parse_user_info(header: str) -> Option<SubUserInfo> {
+    if header.trim().is_empty() {
+        return None
+    }
+    let mut upload: u64 = 0
+    let mut download: u64 = 0
+    let mut total: u64 = 0
+    let mut expire: u64 = 0
+    let mut found = false
+
+    for part in header.split(";") {
+        let kv = part.trim()
+        if let Some((k, v)) = kv.split_once("=") {
+            let key = k.trim().to_lowercase()
+            let val = std.num.parse_u64(v.trim()) ?? 0
+            if key == "upload" {
+                upload = val
+                found = true
+            } else if key == "download" {
+                download = val
+                found = true
+            } else if key == "total" {
+                total = val
+                found = true
+            } else if key == "expire" {
+                expire = val
+                found = true
+            }
+        }
+    }
+
+    if found {
+        Some(SubUserInfo {
+            upload_bytes: upload,
+            download_bytes: download,
+            total_bytes: total,
+            expire_unix: expire,
+        })
+    } else {
+        None
+    }
+}
+
+/// 从爬取的网页 / GitHub README / 聚合页 HTML 或 Markdown 中提取潜在订阅链接与节点链接
+pub fn extract_links_from_page(body: str, max_links: u64) -> Vec<str> {
+    let mut links: Vec<str> = Vec.new()
+    let mut seen: std.collections.HashSet<str> = std.collections.HashSet.new()
+
+    // 匹配常见的订阅 YAML / Raw / 订阅链接
+    let url_pat = regex.compile("https?://[^\\s\"'<>()\\[\\]]+") ?? return links
+    for m in url_pat.find_all(body) {
+        let u = m.as_str().trim_end_matches(&['.', ',', ';', ')'])
+        let lower = u.to_lowercase()
+        let is_sub = lower.contains("clash")
+            || lower.contains("sub")
+            || lower.contains(".yaml")
+            || lower.contains(".yml")
+            || lower.contains("raw.githubusercontent.com")
+            || lower.contains("api/v1/client/subscribe")
+        if is_sub && !seen.contains(u) {
+            seen.insert(u.clone())
+            links.push(u.to_string())
+            if links.len() >= max_links {
+                break
+            }
+        }
+    }
+    links
+}
+
+/// 从页面或 Base64 解码文本中提取分享协议链接 (vmess://, vless://, trojan://, ss://, hy2://)
+pub fn parse_share_links(text: str, source_tag: str) -> Vec<ProxyNode> {
+    let mut nodes: Vec<ProxyNode> = Vec.new()
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() {
+            continue
+        }
+        if line.starts_with("trojan://") {
+            if let Some(n) = parse_uri_node(line, .Trojan, "trojan://", &source_tag) {
+                nodes.push(n)
+            }
+        } else if line.starts_with("vless://") {
+            if let Some(n) = parse_uri_node(line, .Vless, "vless://", &source_tag) {
+                nodes.push(n)
+            }
+        } else if line.starts_with("hy2://") || line.starts_with("hysteria2://") {
+            let prefix = if line.starts_with("hy2://") { "hy2://" } else { "hysteria2://" }
+            if let Some(n) = parse_uri_node(line, .Hysteria2, prefix, &source_tag) {
+                nodes.push(n)
+            }
+        } else if line.starts_with("tuic://") {
+            if let Some(n) = parse_uri_node(line, .Tuic, "tuic://", &source_tag) {
+                nodes.push(n)
+            }
+        } else if line.starts_with("ss://") {
+            if let Some(n) = parse_ss_uri(line, &source_tag) {
+                nodes.push(n)
+            }
+        } else if line.starts_with("vmess://") {
+            if let Some(n) = parse_vmess_uri(line, &source_tag) {
+                nodes.push(n)
+            }
+        }
+    }
+    nodes
+}
+
+/// 通用 URI 节点解析 (trojan://, vless://, hy2://, tuic://)
+fn parse_uri_node(
+    uri: str,
+    protocol: NodeProtocol,
+    prefix: str,
+    source_tag: str,
+) -> Option<ProxyNode> {
+    let rest = uri.strip_prefix(prefix)?
+    let (main_part, fragment) = match rest.split_once("#") {
+        Some((a, b)) => (a, b),
+        None => (rest, "Node"),
+    }
+    let (authority, query) = match main_part.split_once("?") {
+        Some((a, q)) => (a, q),
+        None => (main_part, ""),
+    }
+    let (cred, host_port) = authority.split_once("@")?
+    let (server, port_str) = host_port.rsplit_once(":")?
+    let port_u64 = std.num.parse_u64(port_str.trim()) ?? return None
+    if port_u64 < 1 || port_u64 > 65535 || server.trim().is_empty() {
+        return None
+    }
+
+    let mut sni = ""
+    let mut net = "tcp"
+    let mut ws_path = "/"
+    let mut use_tls = true
+
+    for kv in query.split("&") {
+        if let Some((k, v)) = kv.split_once("=") {
+            if k == "sni" || k == "peer" {
+                sni = v
+            } else if k == "type" {
+                net = v
+            } else if k == "path" {
+                ws_path = v
+            } else if k == "security" && v == "none" {
+                use_tls = false
+            }
+        }
+    }
+
+    Some(ProxyNode {
+        name: url_decode_basic(fragment),
+        protocol,
+        server: server.trim().to_string(),
+        port: port_u64 as u16,
+        credential: cred.trim().to_string(),
+        cipher: "auto",
+        network: net.to_string(),
+        tls: use_tls,
+        sni: sni.to_string(),
+        ws_path: ws_path.to_string(),
+        source_tag: source_tag.to_string(),
+    })
+}
+
+/// 解析 ss:// 链接（支持 SIP002 `base64(method:pass)@host:port` 与旧版 `base64(method:pass@host:port)`）
+fn parse_ss_uri(uri: str, source_tag: str) -> Option<ProxyNode> {
+    let rest = uri.strip_prefix("ss://")?
+    let (main_part, fragment) = match rest.split_once("#") {
+        Some((a, b)) => (a, b),
+        None => (rest, "SS-Node"),
+    }
+    let (clean_main, _) = match main_part.split_once("?") {
+        Some((a, q)) => (a, q),
+        None => (main_part, ""),
+    }
+    if let Some((enc, host_port)) = clean_main.split_once("@") {
+        let (server, port_str) = host_port.rsplit_once(":")?
+        let port_u64 = std.num.parse_u64(port_str.trim()) ?? return None
+        if port_u64 < 1 || port_u64 > 65535 {
+            return None
+        }
+        let decoded = std.encoding.base64_decode_str(enc) ?? enc.to_string()
+        let (cipher, password) = decoded.split_once(":") ?? ("aes-256-gcm", decoded.as_str())
+        Some(ProxyNode {
+            name: url_decode_basic(fragment),
+            protocol: .Shadowsocks,
+            server: server.trim().to_string(),
+            port: port_u64 as u16,
+            credential: password.to_string(),
+            cipher: cipher.to_string(),
+            network: "tcp",
+            tls: false,
+            sni: "",
+            ws_path: "",
+            source_tag: source_tag.to_string(),
+        })
+    } else {
+        let decoded = std.encoding.base64_decode_str(clean_main.trim())?
+        let (method_pass, host_port) = decoded.rsplit_once("@")?
+        let (cipher, password) = method_pass.split_once(":")?
+        let (server, port_str) = host_port.rsplit_once(":")?
+        let port_u64 = std.num.parse_u64(port_str.trim()) ?? return None
+        if port_u64 < 1 || port_u64 > 65535 {
+            return None
+        }
+        Some(ProxyNode {
+            name: url_decode_basic(fragment),
+            protocol: .Shadowsocks,
+            server: server.trim().to_string(),
+            port: port_u64 as u16,
+            credential: password.to_string(),
+            cipher: cipher.to_string(),
+            network: "tcp",
+            tls: false,
+            sni: "",
+            ws_path: "",
+            source_tag: source_tag.to_string(),
+        })
+    }
+}
+
+/// 解析 vmess:// Base64 JSON 链接
+fn parse_vmess_uri(uri: str, source_tag: str) -> Option<ProxyNode> {
+    let b64 = uri.strip_prefix("vmess://")?.trim()
+    let json_str = std.encoding.base64_decode_str(b64)?
+    let obj = std.json.parse_object(json_str) ?? return None
+
+    let server = obj.get_str("add") ?? return None
+    let port_u64 = obj.get_u64("port") ?? (std.num.parse_u64(obj.get_str("port") ?? "") ?? return None)
+    if port_u64 < 1 || port_u64 > 65535 || server.trim().is_empty() {
+        return None
+    }
+    let uuid = obj.get_str("id") ?? return None
+    let ps = obj.get_str("ps") ?? "VMess-Node"
+    let net = obj.get_str("net") ?? "tcp"
+    let tls_str = obj.get_str("tls") ?? ""
+    let sni = obj.get_str("sni") ?? (obj.get_str("host") ?? "")
+    let path = obj.get_str("path") ?? "/"
+
+    Some(ProxyNode {
+        name: ps.to_string(),
+        protocol: .Vmess,
+        server: server.to_string(),
+        port: port_u64 as u16,
+        credential: uuid.to_string(),
+        cipher: "auto",
+        network: net.to_string(),
+        tls: tls_str == "tls",
+        sni: sni.to_string(),
+        ws_path: path.to_string(),
+        source_tag: source_tag.to_string(),
+    })
+}
+
+/// 解析 Clash YAML 中的 `proxies:` 节点列表
+pub fn parse_clash_yaml_proxies(yaml_text: str, source_tag: str) -> Vec<ProxyNode> {
+    let mut nodes: Vec<ProxyNode> = Vec.new()
+    let doc = yaml.parse(yaml_text) ?? return nodes
+    let proxies = doc.get_seq("proxies") ?? return nodes
+
+    for item in proxies {
+        let name = item.get_str("name") ?? continue
+        let typ = (item.get_str("type") ?? "").to_lowercase()
+        let server = item.get_str("server") ?? continue
+        let port_u64 = item.get_u64("port") ?? continue
+        if port_u64 < 1 || port_u64 > 65535 || server.trim().is_empty() {
+            continue
+        }
+        let protocol = match typ.as_str() {
+            "vmess" => NodeProtocol.Vmess,
+            "vless" => NodeProtocol.Vless,
+            "trojan" => NodeProtocol.Trojan,
+            "ss" => NodeProtocol.Shadowsocks,
+            "hysteria2" => NodeProtocol.Hysteria2,
+            "tuic" => NodeProtocol.Tuic,
+            "socks5" => NodeProtocol.Socks5,
+            "http" => NodeProtocol.Http,
+            _ => continue,
+        }
+        let cred = item.get_str("uuid") ?? (item.get_str("password") ?? "")
+        let cipher = item.get_str("cipher") ?? "auto"
+        let net = item.get_str("network") ?? "tcp"
+        let tls = item.get_bool("tls") ?? false
+        let sni = item.get_str("sni") ?? (item.get_str("servername") ?? "")
+
+        nodes.push(ProxyNode {
+            name: name.to_string(),
+            protocol,
+            server: server.to_string(),
+            port: port_u64 as u16,
+            credential: cred.to_string(),
+            cipher: cipher.to_string(),
+            network: net.to_string(),
+            tls,
+            sni: sni.to_string(),
+            ws_path: "/",
+            source_tag: source_tag.to_string(),
+        })
+    }
+    nodes
+}
+
+/// 智能解析订阅响应体：自动识别 Clash YAML、纯文本分享链接或 Base64 编码订阅
+pub fn parse_subscription_payload(body: str, source_tag: str) -> Vec<ProxyNode> {
+    let trimmed = body.trim()
+    if trimmed.is_empty() {
+        return Vec.new()
+    }
+    if trimmed.contains("proxies:") {
+        let yaml_nodes = parse_clash_yaml_proxies(trimmed, &source_tag)
+        if !yaml_nodes.is_empty() {
+            return yaml_nodes
+        }
+    }
+    // 尝试直接按明文分享链接解析
+    let direct_nodes = parse_share_links(trimmed, &source_tag)
+    if !direct_nodes.is_empty() {
+        return direct_nodes
+    }
+    // 尝试 Base64 解码后再解析
+    if let Some(decoded) = std.encoding.base64_decode_str(trimmed) {
+        return parse_share_links(&decoded, &source_tag)
+    }
+    Vec.new()
+}
+
+/// 节点去重与重名处理（防止 Clash YAML 中出现重名节点导致加载失败）
+pub fn deduplicate_and_filter(
+    nodes: Vec<ProxyNode>,
+    include_kw: Vec<str>,
+    exclude_kw: Vec<str>,
+) -> (Vec<ProxyNode>, u64) {
+    let mut seen_keys: std.collections.HashSet<str> = std.collections.HashSet.new()
+    let mut seen_names: std.collections.HashMap<str, u64> = std.collections.HashMap.new()
+    let mut out: Vec<ProxyNode> = Vec.new()
+    let mut after_dedup: u64 = 0
+
+    for mut n in nodes {
+        // 过滤无效地址
+        if n.server == "127.0.0.1" || n.server == "0.0.0.0" || n.server.is_empty() {
+            continue
+        }
+        let key = n.dedup_key()
+        if seen_keys.contains(&key) {
+            continue
+        }
+        seen_keys.insert(key)
+        after_dedup += 1
+
+        // 关键词过滤
+        if !include_kw.is_empty() {
+            let mut matched = false
+            for kw in &include_kw {
+                if n.name.contains(kw) {
+                    matched = true
+                    break
+                }
+            }
+            if !matched {
+                continue
+            }
+        }
+        let mut excluded = false
+        for kw in &exclude_kw {
+            if !kw.is_empty() && n.name.contains(kw) {
+                excluded = true
+                break
+            }
+        }
+        if excluded {
+            continue
+        }
+
+        // 保证节点名称唯一
+        let count = seen_names.get(&n.name) ?? 0
+        if count > 0 {
+            n.name = "${n.name} #${count + 1}"
+        }
+        seen_names.insert(n.name.clone(), count + 1)
+        out.push(n)
+    }
+
+    (out, after_dedup)
+}
+
+fn url_decode_basic(s: str) -> str {
+    s.replace("%20", " ").replace("+", " ").trim().to_string()
+}

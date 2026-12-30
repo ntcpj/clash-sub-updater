@@ -1,0 +1,108 @@
+namespace clash_sub_core
+
+use http
+
+/// 核心执行管线：并发拉取订阅 + 爬取公开聚合页 -> 去重过滤 -> 生成 Clash YAML -> 热重载
+pub fn run_update(cfg: UpdateConfig) -> Result<UpdateReport, std.sys.IoError>
+    needs { http.Call, std.tasks.Tasks, std.sys.Fs, std.sys.Clock }
+{
+    let timeout = if cfg.timeout_ms == 0 { 10000 } else { cfg.timeout_ms }
+    let mut raw_nodes: Vec<ProxyNode> = Vec.new()
+    let mut summaries: Vec<SourceSummary> = Vec.new()
+
+    // 1. 拉取所有启用的订阅链接
+    for sub in cfg.subscriptions {
+        let outcome = fetch_subscription(sub, timeout)
+        raw_nodes.extend(outcome.nodes)
+        summaries.push(outcome.summary)
+    }
+
+    // 2. 爬取公开网页 / GitHub / 聚合页
+    for crawler in cfg.crawlers {
+        let outcome = crawl_public_source(crawler, timeout)
+        raw_nodes.extend(outcome.nodes)
+        summaries.push(outcome.summary)
+    }
+
+    let total_raw = raw_nodes.len()
+
+    // 3. 节点去重、过滤、重名处理
+    let (filtered, dedup_count) = deduplicate_and_filter(
+        raw_nodes,
+        cfg.include_keywords,
+        cfg.exclude_keywords,
+    )
+    let filtered_count = filtered.len()
+
+    // 4. 生成并原子写入 Clash YAML
+    let yaml_text = render_clash_yaml(filtered)
+    write_clash_config(&cfg.output_path, &yaml_text)?
+
+    // 5. 可选：通知本机 Clash / Mihomo 热重载
+    let reloaded = reload_clash_controller(
+        &cfg.clash_api_url,
+        &cfg.clash_api_secret,
+        &cfg.output_path,
+    )
+
+    let now_unix = std.sys.Clock.now_unix_secs()
+
+    Ok(UpdateReport {
+        total_raw_nodes: total_raw,
+        dedup_nodes: dedup_count,
+        filtered_nodes: filtered_count,
+        output_path: cfg.output_path,
+        clash_reloaded: reloaded,
+        sources: summaries,
+        updated_at_unix: now_unix,
+    })
+}
+
+/// CLI 入口（用于桌面/Termux 调试或直接运行）
+pub fn main()
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, http.Call, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let cfg_path = "updater_config.json"
+    let cfg_json = std.sys.Fs.read_text(cfg_path) ?? default_sample_config_json()
+    let cfg = std.json.from_str<UpdateConfig>(&cfg_json) ?? {
+        std.sys.Stdio.write_err("Invalid updater_config.json\n")?
+        return
+    }
+    let report = run_update(cfg)?
+    let out_json = std.json.to_string(&report)
+    std.sys.Stdio.write_out("${out_json}\n")?
+}
+
+/// Android JNI C-ABI 导出接口：接收 UpdateConfig JSON，返回 UpdateReport JSON
+@export("C")
+pub fn clash_sub_update_json(config_json_ptr: *const u8, config_len: usize) -> *mut u8 {
+    let cfg_slice = std.ffi.c_bytes(config_json_ptr, config_len)
+    let cfg_str = std.text.from_utf8_lossy(cfg_slice)
+
+    let cfg = match std.json.from_str<UpdateConfig>(&cfg_str) {
+        Ok(c) => c,
+        Err(_) => return std.ffi.alloc_c_str("{\"error\":\"invalid_config_json\"}"),
+    }
+
+    provide {
+        http.Call.Live,
+        std.tasks.Tasks.Pool,
+        std.sys.Fs.Live,
+        std.sys.Clock.Live,
+    } {
+        match run_update(cfg) {
+            Ok(report) => std.ffi.alloc_c_str(&std.json.to_string(&report)),
+            Err(_) => std.ffi.alloc_c_str("{\"error\":\"io_error\"}"),
+        }
+    }
+}
+
+@export("C")
+pub fn clash_sub_free_str(ptr: *mut u8) {
+    std.ffi.free_c_str(ptr)
+}
+
+fn default_sample_config_json() -> str {
+    "{\"subscriptions\":[],\"crawlers\":[],\"output_path\":\"clash_config.yaml\",\"clash_api_url\":\"http://127.0.0.1:9090\",\"clash_api_secret\":\"\",\"timeout_ms\":10000,\"include_keywords\":[],\"exclude_keywords\":[\"过期\",\"官网\",\"剩余流量\"]}"
+}

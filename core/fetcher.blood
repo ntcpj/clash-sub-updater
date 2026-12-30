@@ -1,0 +1,146 @@
+namespace clash_sub_core
+
+use http
+
+pub struct FetchOutcome {
+    pub nodes: Vec<ProxyNode>,
+    pub summary: SourceSummary,
+}
+
+/// 带超时竞争拉取单个 URL
+pub fn fetch_url_with_timeout(
+    url: str,
+    user_agent: str,
+    timeout_ms: u64,
+) -> Result<(str, str), str>
+    needs { http.Call, std.tasks.Tasks }
+{
+    let ua = if user_agent.is_empty() {
+        "ClashMetaForAndroid/2.11.2"
+    } else {
+        user_agent
+    }
+
+    race {
+        {
+            let resp = http.get(url, headers: [
+                ("User-Agent", ua),
+                ("Accept", "*/*"),
+            ]) ?? return Err("http_request_failed")
+
+            if resp.status < 200 || resp.status >= 300 {
+                return Err("http_status_${resp.status}")
+            }
+            let info_hdr = resp.header("subscription-userinfo") ?? ""
+            Ok((resp.body_text(), info_hdr))
+        },
+        {
+            std.tasks.sleep(std.time.millis(timeout_ms))
+            Err("timeout_after_${timeout_ms}ms")
+        },
+    }
+}
+
+/// 拉取并解析一个直接订阅源
+pub fn fetch_subscription(
+    sub: SubscriptionSource,
+    timeout_ms: u64,
+) -> FetchOutcome
+    needs { http.Call, std.tasks.Tasks }
+{
+    if !sub.enabled {
+        return FetchOutcome {
+            nodes: Vec.new(),
+            summary: SourceSummary {
+                name: sub.name,
+                ok: true,
+                node_count: 0,
+                user_info: None,
+                error_msg: "disabled",
+            },
+        }
+    }
+
+    match fetch_url_with_timeout(&sub.url, &sub.user_agent, timeout_ms) {
+        Ok((body, info_hdr)) => {
+            let nodes = parse_subscription_payload(&body, &sub.name)
+            let user_info = parse_user_info(&info_hdr)
+            FetchOutcome {
+                summary: SourceSummary {
+                    name: sub.name,
+                    ok: true,
+                    node_count: nodes.len(),
+                    user_info,
+                    error_msg: "",
+                },
+                nodes,
+            }
+        }
+        Err(e) => FetchOutcome {
+            nodes: Vec.new(),
+            summary: SourceSummary {
+                name: sub.name,
+                ok: false,
+                node_count: 0,
+                user_info: None,
+                error_msg: e,
+            },
+        },
+    }
+}
+
+/// 爬取公开网页/GitHub/聚合页中的节点或订阅链接并二次拉取
+pub fn crawl_public_source(
+    crawler: CrawlSource,
+    timeout_ms: u64,
+) -> FetchOutcome
+    needs { http.Call, std.tasks.Tasks }
+{
+    if !crawler.enabled {
+        return FetchOutcome {
+            nodes: Vec.new(),
+            summary: SourceSummary {
+                name: crawler.name,
+                ok: true,
+                node_count: 0,
+                user_info: None,
+                error_msg: "disabled",
+            },
+        }
+    }
+
+    match fetch_url_with_timeout(&crawler.page_url, "Mozilla/5.0 (Linux; Android 14) ClashSubUpdater/1.0", timeout_ms) {
+        Ok((page_body, _)) => {
+            let mut all_nodes = parse_subscription_payload(&page_body, &crawler.name)
+            let sub_links = extract_links_from_page(&page_body, crawler.max_links)
+
+            for link in sub_links {
+                if let Ok((sub_body, _)) = fetch_url_with_timeout(&link, "ClashMetaForAndroid/2.11.2", timeout_ms) {
+                    let sub_nodes = parse_subscription_payload(&sub_body, &crawler.name)
+                    all_nodes.extend(sub_nodes)
+                }
+            }
+
+            FetchOutcome {
+                summary: SourceSummary {
+                    name: crawler.name,
+                    ok: true,
+                    node_count: all_nodes.len(),
+                    user_info: None,
+                    error_msg: "",
+                },
+                nodes: all_nodes,
+            }
+        }
+        Err(e) => FetchOutcome {
+            nodes: Vec.new(),
+            summary: SourceSummary {
+                name: crawler.name,
+                ok: false,
+                node_count: 0,
+                user_info: None,
+                error_msg: e,
+            },
+        },
+    }
+}
