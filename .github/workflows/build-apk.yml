@@ -41,8 +41,9 @@ jobs:
       - name: Install Blood v0.0.25
         run: |
           curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
+          sh install.sh --version 0.0.25
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
 
       - name: Build & Test Blood Core + Android APK
         run: |
