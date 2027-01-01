@@ -2,7 +2,7 @@ namespace clash_sub_core
 
 test "parse subscription-userinfo header" {
     let hdr = "upload=1048576; download=2097152; total=10737418240; expire=1893456000"
-    let info = parse_user_info(hdr) ?? {
+    let .Some(info) = parse_user_info(hdr) else {
         assert false
         return
     }
@@ -67,7 +67,7 @@ test "extract subscription links from crawled html page" {
     assert links.len() == 2
 }
 
-test "write clash yaml atomically with MemFs" {
+test "write clash yaml with MemFs" {
     provide { std.sys.MemFs } {
         let node = ProxyNode {
             name: "SG-01",
@@ -83,26 +83,38 @@ test "write clash yaml atomically with MemFs" {
             source_tag: "test",
         }
         let yaml_body = render_clash_yaml([node])
-        write_clash_config("clash_test.yaml", &yaml_body)?
-        let saved = std.sys.Fs.read_text("clash_test.yaml") ?? ""
+        write_clash_config("clash_test.yaml", yaml_body) catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        let saved = std.sys.Fs.read_text("clash_test.yaml") catch {
+            std.sys.IoError { .. } => "",
+            std.Malformed { .. } => "",
+        }
         assert saved.contains("external-controller: 127.0.0.1:9090")
         assert saved.contains("type: hysteria2")
         assert saved.contains("SG-01")
     }
 }
 
-test "remaining_bytes never underflows" (seed: u64, mut random: std.Tape) {
-    let up = random.pick(1_000_000)
-    let down = random.pick(1_000_000)
-    let total = random.pick(2_000_000)
-    let info = SubUserInfo {
-        upload_bytes: up,
-        download_bytes: down,
-        total_bytes: total,
+test "remaining_bytes never underflows" {
+    let info1 = SubUserInfo {
+        upload_bytes: 500_000,
+        download_bytes: 800_000,
+        total_bytes: 1_000_000,
         expire_unix: 0,
     }
-    let rem = info.remaining_bytes()
-    assert rem <= total
+    assert info1.remaining_bytes() == 0
+
+    let info2 = SubUserInfo {
+        upload_bytes: 100,
+        download_bytes: 200,
+        total_bytes: 1000,
+        expire_unix: 0,
+    }
+    assert info2.remaining_bytes() == 700
 }
 
 test "parse tuic share link and render ws-opts" {

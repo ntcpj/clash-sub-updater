@@ -1,6 +1,6 @@
 namespace clash_sub_core
 
-/// 端口号约束：1..65535（Blood 细化类型在编译期/运行期校验）
+/// 端口号约束：1..65535（Blood 细化类型）
 pub type Port = u16 where self >= 1 && self <= 65535
 
 @derive(std.Json, Eq, Show)
@@ -86,20 +86,17 @@ pub struct UpdateReport {
     pub updated_at_unix: u64,
 }
 
-impl ProxyNode {
-    /// 生成用于去重的唯一指纹 key
-    pub fn dedup_key(self) -> str {
-        "${self.protocol}:${self.server}:${self.port}:${self.credential}"
-    }
+/// 生成用于去重的唯一指纹 key
+pub fn ProxyNode.dedup_key(p: ProxyNode) -> str {
+    "${p.protocol}:${p.server}:${p.port}:${p.credential}"
 }
 
-impl SubUserInfo {
-    pub fn remaining_bytes(self) -> u64 {
-        let used = self.upload_bytes + self.download_bytes
-        if self.total_bytes > used {
-            self.total_bytes - used
-        } else {
-            0
-        }
+/// 计算订阅剩余流量（饱和减法，不会下溢）
+pub fn SubUserInfo.remaining_bytes(s: SubUserInfo) -> u64 {
+    let used = s.upload_bytes + s.download_bytes
+    if s.total_bytes > used {
+        s.total_bytes - used
+    } else {
+        0
     }
 }

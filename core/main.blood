@@ -1,32 +1,32 @@
 namespace clash_sub_core
 
-use http
-
-/// 核心执行管线：并发拉取订阅 + 爬取公开聚合页 -> 去重过滤 -> 生成 Clash YAML -> 热重载
-pub fn run_update(cfg: UpdateConfig) -> Result<UpdateReport, std.sys.IoError>
-    needs { http.Call, std.tasks.Tasks, std.sys.Fs, std.sys.Clock }
+/// 核心执行管线：拉取订阅 + 爬取公开聚合页 -> 去重过滤 -> 生成 Clash YAML -> 热重载
+pub fn run_update(cfg: UpdateConfig) -> UpdateReport
+    needs { http.Client, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError }
 {
-    let timeout = if cfg.timeout_ms == 0 { 10000 } else { cfg.timeout_ms }
-    let mut raw_nodes: Vec<ProxyNode> = Vec.new()
-    let mut summaries: Vec<SourceSummary> = Vec.new()
+    let timeout = if cfg.timeout_ms == 0 { 10_000 } else { cfg.timeout_ms }
+    let raw_nodes: Vec<ProxyNode> = []
+    let summaries: Vec<SourceSummary> = []
 
-    // 1. 拉取所有启用的订阅链接
     for sub in cfg.subscriptions {
         let outcome = fetch_subscription(sub, timeout)
-        raw_nodes.extend(outcome.nodes)
+        for n in outcome.nodes {
+            raw_nodes.push(n.clone())
+        }
         summaries.push(outcome.summary)
     }
 
-    // 2. 爬取公开网页 / GitHub / 聚合页
     for crawler in cfg.crawlers {
         let outcome = crawl_public_source(crawler, timeout)
-        raw_nodes.extend(outcome.nodes)
+        for n in outcome.nodes {
+            raw_nodes.push(n.clone())
+        }
         summaries.push(outcome.summary)
     }
 
     let total_raw = raw_nodes.len()
 
-    // 3. 节点去重、过滤、重名处理
     let (filtered, dedup_count) = deduplicate_and_filter(
         raw_nodes,
         cfg.include_keywords,
@@ -34,73 +34,97 @@ pub fn run_update(cfg: UpdateConfig) -> Result<UpdateReport, std.sys.IoError>
     )
     let filtered_count = filtered.len()
 
-    // 4. 生成并原子写入 Clash YAML
     let yaml_text = render_clash_yaml(filtered)
-    write_clash_config(&cfg.output_path, &yaml_text)?
+    write_clash_config(cfg.output_path, yaml_text)?
 
-    // 5. 可选：通知本机 Clash / Mihomo 热重载
     let reloaded = reload_clash_controller(
-        &cfg.clash_api_url,
-        &cfg.clash_api_secret,
-        &cfg.output_path,
+        cfg.clash_api_url,
+        cfg.clash_api_secret,
+        cfg.output_path,
     )
 
-    let now_unix = std.sys.Clock.now_unix_secs()
+    let ns = std.time.wall_ns()
+    let now_unix: u64 = if ns > 0 { (ns / 1_000_000_000).to_u64() } else { 0 }
 
-    Ok(UpdateReport {
+    UpdateReport {
         total_raw_nodes: total_raw,
         dedup_nodes: dedup_count,
         filtered_nodes: filtered_count,
-        output_path: cfg.output_path,
+        output_path: cfg.output_path.clone(),
         clash_reloaded: reloaded,
         sources: summaries,
         updated_at_unix: now_unix,
-    })
+    }
 }
 
 /// CLI 入口（用于桌面/Termux 调试或直接运行）
-pub fn main()
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, http.Call, std.tasks.Tasks }
-    fails { std.sys.IoError }
-{
-    let cfg_path = "updater_config.json"
-    let cfg_json = std.sys.Fs.read_text(cfg_path) ?? default_sample_config_json()
-    let cfg = std.json.from_str<UpdateConfig>(&cfg_json) ?? {
-        std.sys.Stdio.write_err("Invalid updater_config.json\n")?
-        return
+pub fn main() fails { std.sys.IoError } {
+    provide {
+        std.sys.Host,
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+    } {
+        let cfg_path = "updater_config.json"
+        let cfg_json = std.sys.Fs.read_text(cfg_path) catch {
+            std.sys.IoError { .. } => default_sample_config_json(),
+            std.Malformed { .. } => default_sample_config_json(),
+        }
+        let cfg = std.json.decode<UpdateConfig>(cfg_json) catch {
+            std.json.Bad { .. } => {
+                std.sys.Stdio.eprintln("Invalid updater_config.json")
+                return
+            }
+        }
+        let report = run_update(cfg)?
+        let out_json = std.json.encode<UpdateReport>(report)
+        std.sys.Stdio.write_out("${out_json}\n")?
     }
-    let report = run_update(cfg)?
-    let out_json = std.json.to_string(&report)
-    std.sys.Stdio.write_out("${out_json}\n")?
 }
 
-/// Android JNI C-ABI 导出接口：接收 UpdateConfig JSON，返回 UpdateReport JSON
-@export("C")
-pub fn clash_sub_update_json(config_json_ptr: *const u8, config_len: usize) -> *mut u8 {
-    let cfg_slice = std.ffi.c_bytes(config_json_ptr, config_len)
-    let cfg_str = std.text.from_utf8_lossy(cfg_slice)
-
-    let cfg = match std.json.from_str<UpdateConfig>(&cfg_str) {
-        Ok(c) => c,
-        Err(_) => return std.ffi.alloc_c_str("{\"error\":\"invalid_config_json\"}"),
-    }
-
-    provide {
-        http.Call.Live,
-        std.tasks.Tasks.Pool,
-        std.sys.Fs.Live,
+/// Android JNI C-ABI 导出接口：接收 UpdateConfig JSON，将 UpdateReport JSON 写入 out_buf
+/// 返回写入字节数（>= 0），或负值表示缓冲区不足
+@export("clash_sub_update_json")
+pub fn clash_sub_update_json(config_json: [u8], mut out_buf: [u8]) -> i32 {
+    let result_json = provide {
+        std.sys.SystemFs,
+        std.sys.Net.Live,
         std.sys.Clock.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.Dns.Live,
+        std.sys.TlsRoots.Live,
     } {
-        match run_update(cfg) {
-            Ok(report) => std.ffi.alloc_c_str(&std.json.to_string(&report)),
-            Err(_) => std.ffi.alloc_c_str("{\"error\":\"io_error\"}"),
+        provide { http.DnsLookup } {
+            provide {
+                http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+            } {
+                run_update_from_json_bytes(config_json)
+            }
         }
     }
+    let bytes = std.bytes.of_str(result_json)
+    if bytes.len() > out_buf.len() {
+        return -1
+    }
+    for i in 0..bytes.len() {
+        out_buf[i] = bytes[i]
+    }
+    bytes.len().to_i32()
 }
 
-@export("C")
-pub fn clash_sub_free_str(ptr: *mut u8) {
-    std.ffi.free_c_str(ptr)
+fn run_update_from_json_bytes(config_json: [u8]) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock }
+{
+    let cfg_str = std.text.from_utf8_slice(config_json) catch {
+        std.Malformed { .. } => return "{\"error\":\"invalid_utf8\"}"
+    }
+    let cfg = std.json.decode<UpdateConfig>(cfg_str) catch {
+        std.json.Bad { .. } => return "{\"error\":\"invalid_config_json\"}"
+    }
+    let report = run_update(cfg) catch {
+        std.sys.IoError { .. } => return "{\"error\":\"io_error\"}"
+    }
+    std.json.encode<UpdateReport>(report)
 }
 
 fn default_sample_config_json() -> str {

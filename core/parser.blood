@@ -1,23 +1,22 @@
 namespace clash_sub_core
 
-use regex
-
 /// 解析 Clash/机场返回的 `subscription-userinfo` 响应头
 /// 格式示例: `upload=12345; download=67890; total=107374182400; expire=1798761600`
 pub fn parse_user_info(header: str) -> Option<SubUserInfo> {
-    if header.trim().is_empty() {
-        return None
+    let trimmed = header.trim()
+    if trimmed.is_empty() {
+        return .None
     }
-    let mut upload: u64 = 0
-    let mut download: u64 = 0
-    let mut total: u64 = 0
-    let mut expire: u64 = 0
-    let mut found = false
+    let upload: u64 = 0
+    let download: u64 = 0
+    let total: u64 = 0
+    let expire: u64 = 0
+    let found = false
 
-    for part in header.split(";") {
+    for part in trimmed.split(";") {
         let kv = part.trim()
-        if let Some((k, v)) = kv.split_once("=") {
-            let key = k.trim().to_lowercase()
+        if (split_once(kv, "=") is .Some((k, v))) {
+            let key = ascii_lower(k.trim())
             let val = std.num.parse_u64(v.trim()) ?? 0
             if key == "upload" {
                 upload = val
@@ -36,27 +35,34 @@ pub fn parse_user_info(header: str) -> Option<SubUserInfo> {
     }
 
     if found {
-        Some(SubUserInfo {
+        .Some(SubUserInfo {
             upload_bytes: upload,
             download_bytes: download,
             total_bytes: total,
             expire_unix: expire,
         })
     } else {
-        None
+        .None
     }
 }
 
-/// 从爬取的网页 / GitHub README / 聚合页 HTML 或 Markdown 中提取潜在订阅链接与节点链接
+/// 从爬取的网页 / GitHub README / 聚合页 HTML 或 Markdown 中提取潜在订阅链接
 pub fn extract_links_from_page(body: str, max_links: u64) -> Vec<str> {
-    let mut links: Vec<str> = Vec.new()
-    let mut seen: std.collections.HashSet<str> = std.collections.HashSet.new()
+    let links: Vec<str> = []
+    if max_links == 0 {
+        return links
+    }
+    let seen: Set<str> = Set.new()
 
-    // 匹配常见的订阅 YAML / Raw / 订阅链接
-    let url_pat = regex.compile("https?://[^\\s\"'<>()\\[\\]]+") ?? return links
-    for m in url_pat.find_all(body) {
-        let u = m.as_str().trim_end_matches(&['.', ',', ';', ')'])
-        let lower = u.to_lowercase()
+    let url_pat = regex.Matcher.compile("https?://[^\\s\"'<>()\\[\\]]+", regex.CompileOptions {}) catch {
+        regex.Refused { .. } => return links
+    }
+    let spans = regex.find_all(url_pat, body)
+    for idx in 0..spans.len() {
+        let sp = spans[idx]
+        let raw = body[sp.lo..sp.hi].clone()
+        let u = trim_trailing_punct(raw)
+        let lower = ascii_lower(u)
         let is_sub = lower.contains("clash")
             || lower.contains("sub")
             || lower.contains(".yaml")
@@ -65,7 +71,7 @@ pub fn extract_links_from_page(body: str, max_links: u64) -> Vec<str> {
             || lower.contains("api/v1/client/subscribe")
         if is_sub && !seen.contains(u) {
             seen.insert(u.clone())
-            links.push(u.to_string())
+            links.push(u)
             if links.len() >= max_links {
                 break
             }
@@ -74,37 +80,37 @@ pub fn extract_links_from_page(body: str, max_links: u64) -> Vec<str> {
     links
 }
 
-/// 从页面或 Base64 解码文本中提取分享协议链接 (vmess://, vless://, trojan://, ss://, hy2://)
+/// 从页面或 Base64 解码文本中提取分享协议链接 (vmess://, vless://, trojan://, ss://, hy2://, tuic://)
 pub fn parse_share_links(text: str, source_tag: str) -> Vec<ProxyNode> {
-    let mut nodes: Vec<ProxyNode> = Vec.new()
+    let nodes: Vec<ProxyNode> = []
     for raw_line in text.lines() {
         let line = raw_line.trim()
         if line.is_empty() {
             continue
         }
         if line.starts_with("trojan://") {
-            if let Some(n) = parse_uri_node(line, .Trojan, "trojan://", &source_tag) {
+            if (parse_uri_node(line, .Trojan, "trojan://", source_tag) is .Some(n)) {
                 nodes.push(n)
             }
         } else if line.starts_with("vless://") {
-            if let Some(n) = parse_uri_node(line, .Vless, "vless://", &source_tag) {
+            if (parse_uri_node(line, .Vless, "vless://", source_tag) is .Some(n)) {
                 nodes.push(n)
             }
         } else if line.starts_with("hy2://") || line.starts_with("hysteria2://") {
             let prefix = if line.starts_with("hy2://") { "hy2://" } else { "hysteria2://" }
-            if let Some(n) = parse_uri_node(line, .Hysteria2, prefix, &source_tag) {
+            if (parse_uri_node(line, .Hysteria2, prefix, source_tag) is .Some(n)) {
                 nodes.push(n)
             }
         } else if line.starts_with("tuic://") {
-            if let Some(n) = parse_uri_node(line, .Tuic, "tuic://", &source_tag) {
+            if (parse_uri_node(line, .Tuic, "tuic://", source_tag) is .Some(n)) {
                 nodes.push(n)
             }
         } else if line.starts_with("ss://") {
-            if let Some(n) = parse_ss_uri(line, &source_tag) {
+            if (parse_ss_uri(line, source_tag) is .Some(n)) {
                 nodes.push(n)
             }
         } else if line.starts_with("vmess://") {
-            if let Some(n) = parse_vmess_uri(line, &source_tag) {
+            if (parse_vmess_uri(line, source_tag) is .Some(n)) {
                 nodes.push(n)
             }
         }
@@ -119,161 +125,154 @@ fn parse_uri_node(
     prefix: str,
     source_tag: str,
 ) -> Option<ProxyNode> {
-    let rest = uri.strip_prefix(prefix)?
-    let (main_part, fragment) = match rest.split_once("#") {
-        Some((a, b)) => (a, b),
-        None => (rest, "Node"),
-    }
-    let (authority, query) = match main_part.split_once("?") {
-        Some((a, q)) => (a, q),
-        None => (main_part, ""),
-    }
-    let (cred, host_port) = authority.split_once("@")?
-    let (server, port_str) = host_port.rsplit_once(":")?
-    let port_u64 = std.num.parse_u64(port_str.trim()) ?? return None
+    let rest = strip_prefix(uri, prefix) ?? return .None
+    let (main_part, fragment) = split_once(rest, "#") ?? (rest, "Node")
+    let (authority, query) = split_once(main_part, "?") ?? (main_part, "")
+    let (cred, host_port) = split_once(authority, "@") ?? return .None
+    let (server, port_str) = rsplit_once(host_port, ":") ?? return .None
+    let port_u64 = std.num.parse_u64(port_str.trim()) ?? return .None
     if port_u64 < 1 || port_u64 > 65535 || server.trim().is_empty() {
-        return None
+        return .None
     }
 
-    let mut sni = ""
-    let mut net = "tcp"
-    let mut ws_path = "/"
-    let mut use_tls = true
+    let sni = ""
+    let net = "tcp"
+    let ws_path = "/"
+    let use_tls = true
 
     for kv in query.split("&") {
-        if let Some((k, v)) = kv.split_once("=") {
+        if (split_once(kv, "=") is .Some((k, v))) {
             if k == "sni" || k == "peer" {
-                sni = v
+                sni = v.clone()
             } else if k == "type" {
-                net = v
+                net = v.clone()
             } else if k == "path" {
-                ws_path = v
+                ws_path = v.clone()
             } else if k == "security" && v == "none" {
                 use_tls = false
             }
         }
     }
 
-    Some(ProxyNode {
+    .Some(ProxyNode {
         name: url_decode_basic(fragment),
-        protocol,
-        server: server.trim().to_string(),
-        port: port_u64 as u16,
-        credential: cred.trim().to_string(),
+        protocol: protocol.clone(),
+        server: server.trim(),
+        port: port_u64.to_u16(),
+        credential: cred.trim(),
         cipher: "auto",
-        network: net.to_string(),
+        network: net,
         tls: use_tls,
-        sni: sni.to_string(),
-        ws_path: ws_path.to_string(),
-        source_tag: source_tag.to_string(),
+        sni,
+        ws_path,
+        source_tag: source_tag.clone(),
     })
 }
 
 /// 解析 ss:// 链接（支持 SIP002 `base64(method:pass)@host:port` 与旧版 `base64(method:pass@host:port)`）
 fn parse_ss_uri(uri: str, source_tag: str) -> Option<ProxyNode> {
-    let rest = uri.strip_prefix("ss://")?
-    let (main_part, fragment) = match rest.split_once("#") {
-        Some((a, b)) => (a, b),
-        None => (rest, "SS-Node"),
-    }
-    let (clean_main, _) = match main_part.split_once("?") {
-        Some((a, q)) => (a, q),
-        None => (main_part, ""),
-    }
-    if let Some((enc, host_port)) = clean_main.split_once("@") {
-        let (server, port_str) = host_port.rsplit_once(":")?
-        let port_u64 = std.num.parse_u64(port_str.trim()) ?? return None
+    let rest = strip_prefix(uri, "ss://") ?? return .None
+    let (main_part, fragment) = split_once(rest, "#") ?? (rest, "SS-Node")
+    let (clean_main, _q) = split_once(main_part, "?") ?? (main_part, "")
+
+    if (split_once(clean_main, "@") is .Some((enc, host_port))) {
+        let (server, port_str) = rsplit_once(host_port, ":") ?? return .None
+        let port_u64 = std.num.parse_u64(port_str.trim()) ?? return .None
         if port_u64 < 1 || port_u64 > 65535 {
-            return None
+            return .None
         }
-        let decoded = std.encoding.base64_decode_str(enc) ?? enc.to_string()
-        let (cipher, password) = decoded.split_once(":") ?? ("aes-256-gcm", decoded.as_str())
-        Some(ProxyNode {
+        let decoded = try_base64_decode(enc) ?? enc.clone()
+        let (cipher, password) = split_once(decoded, ":") ?? ("aes-256-gcm", decoded)
+        .Some(ProxyNode {
             name: url_decode_basic(fragment),
             protocol: .Shadowsocks,
-            server: server.trim().to_string(),
-            port: port_u64 as u16,
-            credential: password.to_string(),
-            cipher: cipher.to_string(),
+            server: server.trim(),
+            port: port_u64.to_u16(),
+            credential: password,
+            cipher,
             network: "tcp",
             tls: false,
             sni: "",
             ws_path: "",
-            source_tag: source_tag.to_string(),
+            source_tag: source_tag.clone(),
         })
     } else {
-        let decoded = std.encoding.base64_decode_str(clean_main.trim())?
-        let (method_pass, host_port) = decoded.rsplit_once("@")?
-        let (cipher, password) = method_pass.split_once(":")?
-        let (server, port_str) = host_port.rsplit_once(":")?
-        let port_u64 = std.num.parse_u64(port_str.trim()) ?? return None
+        let decoded = try_base64_decode(clean_main.trim()) ?? return .None
+        let (method_pass, host_port) = rsplit_once(decoded, "@") ?? return .None
+        let (cipher, password) = split_once(method_pass, ":") ?? return .None
+        let (server, port_str) = rsplit_once(host_port, ":") ?? return .None
+        let port_u64 = std.num.parse_u64(port_str.trim()) ?? return .None
         if port_u64 < 1 || port_u64 > 65535 {
-            return None
+            return .None
         }
-        Some(ProxyNode {
+        .Some(ProxyNode {
             name: url_decode_basic(fragment),
             protocol: .Shadowsocks,
-            server: server.trim().to_string(),
-            port: port_u64 as u16,
-            credential: password.to_string(),
-            cipher: cipher.to_string(),
+            server: server.trim(),
+            port: port_u64.to_u16(),
+            credential: password,
+            cipher,
             network: "tcp",
             tls: false,
             sni: "",
             ws_path: "",
-            source_tag: source_tag.to_string(),
+            source_tag: source_tag.clone(),
         })
     }
 }
 
 /// 解析 vmess:// Base64 JSON 链接
 fn parse_vmess_uri(uri: str, source_tag: str) -> Option<ProxyNode> {
-    let b64 = uri.strip_prefix("vmess://")?.trim()
-    let json_str = std.encoding.base64_decode_str(b64)?
-    let obj = std.json.parse_object(json_str) ?? return None
-
-    let server = obj.get_str("add") ?? return None
-    let port_u64 = obj.get_u64("port") ?? (std.num.parse_u64(obj.get_str("port") ?? "") ?? return None)
+    let b64 = (strip_prefix(uri, "vmess://") ?? return .None).trim()
+    let json_str = try_base64_decode(b64) ?? return .None
+    let server = json_get_str(json_str, "add") ?? return .None
+    let port_u64 = json_get_u64(json_str, "port") ?? (std.num.parse_u64(json_get_str(json_str, "port") ?? "") ?? return .None)
     if port_u64 < 1 || port_u64 > 65535 || server.trim().is_empty() {
-        return None
+        return .None
     }
-    let uuid = obj.get_str("id") ?? return None
-    let ps = obj.get_str("ps") ?? "VMess-Node"
-    let net = obj.get_str("net") ?? "tcp"
-    let tls_str = obj.get_str("tls") ?? ""
-    let sni = obj.get_str("sni") ?? (obj.get_str("host") ?? "")
-    let path = obj.get_str("path") ?? "/"
+    let uuid = json_get_str(json_str, "id") ?? return .None
+    let ps = json_get_str(json_str, "ps") ?? "VMess-Node"
+    let net = json_get_str(json_str, "net") ?? "tcp"
+    let tls_str = json_get_str(json_str, "tls") ?? ""
+    let sni = json_get_str(json_str, "sni") ?? (json_get_str(json_str, "host") ?? "")
+    let path = json_get_str(json_str, "path") ?? "/"
 
-    Some(ProxyNode {
-        name: ps.to_string(),
+    .Some(ProxyNode {
+        name: ps,
         protocol: .Vmess,
-        server: server.to_string(),
-        port: port_u64 as u16,
-        credential: uuid.to_string(),
+        server,
+        port: port_u64.to_u16(),
+        credential: uuid,
         cipher: "auto",
-        network: net.to_string(),
+        network: net,
         tls: tls_str == "tls",
-        sni: sni.to_string(),
-        ws_path: path.to_string(),
-        source_tag: source_tag.to_string(),
+        sni,
+        ws_path: path,
+        source_tag: source_tag.clone(),
     })
 }
 
 /// 解析 Clash YAML 中的 `proxies:` 节点列表
 pub fn parse_clash_yaml_proxies(yaml_text: str, source_tag: str) -> Vec<ProxyNode> {
-    let mut nodes: Vec<ProxyNode> = Vec.new()
-    let doc = yaml.parse(yaml_text) ?? return nodes
-    let proxies = doc.get_seq("proxies") ?? return nodes
+    let nodes: Vec<ProxyNode> = []
+    let doc = yaml.parse(yaml_text) catch {
+        yaml.Error { .. } => return nodes
+    }
+    let .Some(root) = doc.root_id() else { return nodes }
+    let .Some(proxies) = doc.get(root, "proxies") else { return nodes }
+    let count = doc.child_count(proxies)
 
-    for item in proxies {
-        let name = item.get_str("name") ?? continue
-        let typ = (item.get_str("type") ?? "").to_lowercase()
-        let server = item.get_str("server") ?? continue
-        let port_u64 = item.get_u64("port") ?? continue
+    for i in 0..count {
+        let .Some(item) = doc.at(proxies, i) else { continue }
+        let name = yaml_get_str(doc, item, "name") ?? continue
+        let typ = ascii_lower(yaml_get_str(doc, item, "type") ?? "")
+        let server = yaml_get_str(doc, item, "server") ?? continue
+        let port_str = yaml_get_str(doc, item, "port") ?? continue
+        let port_u64 = std.num.parse_u64(port_str.trim()) ?? continue
         if port_u64 < 1 || port_u64 > 65535 || server.trim().is_empty() {
             continue
         }
-        let protocol = match typ.as_str() {
+        let protocol = match typ {
             "vmess" => NodeProtocol.Vmess,
             "vless" => NodeProtocol.Vless,
             "trojan" => NodeProtocol.Trojan,
@@ -284,24 +283,25 @@ pub fn parse_clash_yaml_proxies(yaml_text: str, source_tag: str) -> Vec<ProxyNod
             "http" => NodeProtocol.Http,
             _ => continue,
         }
-        let cred = item.get_str("uuid") ?? (item.get_str("password") ?? "")
-        let cipher = item.get_str("cipher") ?? "auto"
-        let net = item.get_str("network") ?? "tcp"
-        let tls = item.get_bool("tls") ?? false
-        let sni = item.get_str("sni") ?? (item.get_str("servername") ?? "")
+        let cred = yaml_get_str(doc, item, "uuid") ?? (yaml_get_str(doc, item, "password") ?? "")
+        let cipher = yaml_get_str(doc, item, "cipher") ?? "auto"
+        let net = yaml_get_str(doc, item, "network") ?? "tcp"
+        let tls_s = ascii_lower(yaml_get_str(doc, item, "tls") ?? "false")
+        let tls = tls_s == "true" || tls_s == "1" || tls_s == "yes"
+        let sni = yaml_get_str(doc, item, "sni") ?? (yaml_get_str(doc, item, "servername") ?? "")
 
         nodes.push(ProxyNode {
-            name: name.to_string(),
+            name,
             protocol,
-            server: server.to_string(),
-            port: port_u64 as u16,
-            credential: cred.to_string(),
-            cipher: cipher.to_string(),
-            network: net.to_string(),
+            server,
+            port: port_u64.to_u16(),
+            credential: cred,
+            cipher,
+            network: net,
             tls,
-            sni: sni.to_string(),
+            sni,
             ws_path: "/",
-            source_tag: source_tag.to_string(),
+            source_tag: source_tag.clone(),
         })
     }
     nodes
@@ -311,24 +311,22 @@ pub fn parse_clash_yaml_proxies(yaml_text: str, source_tag: str) -> Vec<ProxyNod
 pub fn parse_subscription_payload(body: str, source_tag: str) -> Vec<ProxyNode> {
     let trimmed = body.trim()
     if trimmed.is_empty() {
-        return Vec.new()
+        return []
     }
     if trimmed.contains("proxies:") {
-        let yaml_nodes = parse_clash_yaml_proxies(trimmed, &source_tag)
+        let yaml_nodes = parse_clash_yaml_proxies(trimmed, source_tag)
         if !yaml_nodes.is_empty() {
             return yaml_nodes
         }
     }
-    // 尝试直接按明文分享链接解析
-    let direct_nodes = parse_share_links(trimmed, &source_tag)
+    let direct_nodes = parse_share_links(trimmed, source_tag)
     if !direct_nodes.is_empty() {
         return direct_nodes
     }
-    // 尝试 Base64 解码后再解析
-    if let Some(decoded) = std.encoding.base64_decode_str(trimmed) {
-        return parse_share_links(&decoded, &source_tag)
+    if (try_base64_decode(trimmed) is .Some(decoded)) {
+        return parse_share_links(decoded, source_tag)
     }
-    Vec.new()
+    []
 }
 
 /// 节点去重与重名处理（防止 Clash YAML 中出现重名节点导致加载失败）
@@ -337,27 +335,25 @@ pub fn deduplicate_and_filter(
     include_kw: Vec<str>,
     exclude_kw: Vec<str>,
 ) -> (Vec<ProxyNode>, u64) {
-    let mut seen_keys: std.collections.HashSet<str> = std.collections.HashSet.new()
-    let mut seen_names: std.collections.HashMap<str, u64> = std.collections.HashMap.new()
-    let mut out: Vec<ProxyNode> = Vec.new()
-    let mut after_dedup: u64 = 0
+    let seen_keys: Set<str> = Set.new()
+    let seen_names: Map<str, u64> = Map.new()
+    let out: Vec<ProxyNode> = []
+    let after_dedup: u64 = 0
 
-    for mut n in nodes {
-        // 过滤无效地址
+    for n in nodes {
         if n.server == "127.0.0.1" || n.server == "0.0.0.0" || n.server.is_empty() {
             continue
         }
         let key = n.dedup_key()
-        if seen_keys.contains(&key) {
+        if seen_keys.contains(key) {
             continue
         }
         seen_keys.insert(key)
         after_dedup += 1
 
-        // 关键词过滤
         if !include_kw.is_empty() {
-            let mut matched = false
-            for kw in &include_kw {
+            let matched = false
+            for kw in include_kw {
                 if n.name.contains(kw) {
                     matched = true
                     break
@@ -367,8 +363,8 @@ pub fn deduplicate_and_filter(
                 continue
             }
         }
-        let mut excluded = false
-        for kw in &exclude_kw {
+        let excluded = false
+        for kw in exclude_kw {
             if !kw.is_empty() && n.name.contains(kw) {
                 excluded = true
                 break
@@ -378,18 +374,116 @@ pub fn deduplicate_and_filter(
             continue
         }
 
-        // 保证节点名称唯一
-        let count = seen_names.get(&n.name) ?? 0
+        let name = n.name.clone()
+        let count = seen_names.lookup(name) ?? 0
         if count > 0 {
-            n.name = "${n.name} #${count + 1}"
+            name = "${name} #${count + 1}"
         }
         seen_names.insert(n.name.clone(), count + 1)
-        out.push(n)
+        out.push(ProxyNode {
+            name,
+            protocol: n.protocol.clone(),
+            server: n.server.clone(),
+            port: n.port,
+            credential: n.credential.clone(),
+            cipher: n.cipher.clone(),
+            network: n.network.clone(),
+            tls: n.tls,
+            sni: n.sni.clone(),
+            ws_path: n.ws_path.clone(),
+            source_tag: n.source_tag.clone(),
+        })
     }
 
     (out, after_dedup)
 }
 
+fn strip_prefix(s: str, prefix: str) -> Option<str> {
+    if s.starts_with(prefix) {
+        .Some(s[prefix.len()..s.len()].clone())
+    } else {
+        .None
+    }
+}
+
+fn split_once(s: str, delim: str) -> Option<(str, str)> {
+    let idx = s.find(delim) catch { NotFound { .. } => return .None }
+    let left = s[0..idx].clone()
+    let right = s[(idx + delim.len())..s.len()].clone()
+    .Some((left, right))
+}
+
+fn rsplit_once(s: str, delim: str) -> Option<(str, str)> {
+    let last_idx: u64 = 0
+    let found = false
+    let pos: u64 = 0
+    while pos <= s.len() {
+        let next = s.find_from(delim, pos) catch { NotFound { .. } => break }
+        last_idx = next
+        found = true
+        pos = next + delim.len()
+    }
+    if !found {
+        return .None
+    }
+    let left = s[0..last_idx].clone()
+    let right = s[(last_idx + delim.len())..s.len()].clone()
+    .Some((left, right))
+}
+
+fn trim_trailing_punct(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let b = s.byte(end - 1)
+        if b == '.' || b == ',' || b == ';' || b == ')' {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    s[0..end].clone()
+}
+
+fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+fn try_base64_decode(s: str) -> Option<str> {
+    let compact = s.replace("\n", "").replace("\r", "").replace(" ", "")
+    let raw = std.enc.base64_decode_vec(compact, .Standard) catch {
+        std.Malformed { .. } => std.enc.base64_decode_vec(compact, .Url) catch {
+            std.Malformed { .. } => return .None
+        }
+    }
+    .Some(std.text.from_utf8(raw) catch { std.Malformed { .. } => return .None })
+}
+
+fn yaml_get_str(doc: yaml.Doc, item: yaml.NodeId, key: str) -> Option<str> {
+    let .Some(node) = doc.get(item, key) else { return .None }
+    doc.as_str(node)
+}
+
+fn json_get_str(json_text: str, field: str) -> Option<str> {
+    let c = std.json.Cursor.new(json_text)
+    let val = c.field(field) catch { std.json.Bad { .. } => return .None }
+    .Some(val.as_str() catch { std.json.Bad { .. } => return .None })
+}
+
+fn json_get_u64(json_text: str, field: str) -> Option<u64> {
+    let c = std.json.Cursor.new(json_text)
+    let val = c.field(field) catch { std.json.Bad { .. } => return .None }
+    .Some(val.as_u64() catch { std.json.Bad { .. } => return .None })
+}
+
 fn url_decode_basic(s: str) -> str {
-    s.replace("%20", " ").replace("+", " ").trim().to_string()
+    s.replace("%20", " ").replace("+", " ").trim()
 }

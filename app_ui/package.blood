@@ -1,11 +1,15 @@
 Package {
     name: "clash_sub_ui"
-    toolchain: "0.0.25"
     entry: "clash_sub_ui.main"
-    caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
 
     deps: [
-        Dep { name: "clash_sub_core", source: .Path("../core") }
-        Dep { name: "ui", source: .Blood }
+        Dep {
+            name: "clash_sub_core"
+            source: .Path { path: "../core" }
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+            allow_ffi: true
+        }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
 }

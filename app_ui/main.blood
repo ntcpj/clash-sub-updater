@@ -1,14 +1,11 @@
 namespace clash_sub_ui
 
-use ui
-use clash_sub_core
-
 pub struct State {
-    pub auto_crawl: bool,
-    pub hot_reload_clash: bool,
-    pub status_text: str,
-    pub node_count: u64,
-    pub is_updating: bool,
+    pub auto_crawl: bool = true,
+    pub hot_reload_clash: bool = true,
+    pub status_text: str = "就绪：点击下方按钮爬取并更新 Clash 订阅",
+    pub node_count: u64 = 0,
+    pub is_updating: bool = false,
 }
 
 pub enum Msg {
@@ -18,20 +15,10 @@ pub enum Msg {
     UpdateFinished(Result<clash_sub_core.UpdateReport, str>),
 }
 
-pub fn init() -> State {
-    State {
-        auto_crawl: true,
-        hot_reload_clash: true,
-        status_text: "就绪：点击下方按钮爬取并更新 Clash 订阅",
-        node_count: 0,
-        is_updating: false,
-    }
-}
-
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
-        .ToggleAutoCrawl => s.auto_crawl = !s.auto_crawl,
-        .ToggleHotReload => s.hot_reload_clash = !s.hot_reload_clash,
+        .ToggleAutoCrawl => s.auto_crawl = !s.auto_crawl
+        .ToggleHotReload => s.hot_reload_clash = !s.hot_reload_clash
         .TriggerUpdate => {
             s.is_updating = true
             s.status_text = "正在拉取订阅与爬取公开节点..."
@@ -39,11 +26,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .UpdateFinished(res) => {
             s.is_updating = false
             match res {
-                Ok(report) => {
+                .Ok(report) => {
                     s.node_count = report.filtered_nodes
                     s.status_text = "更新成功：共 ${report.filtered_nodes} 个可用节点"
                 }
-                Err(e) => {
+                .Err(e) => {
                     s.status_text = "更新失败：${e}"
                 }
             }
@@ -52,41 +39,28 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     move cmds
 }
 
-pub fn view(s: &State, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { style: ui.Style.dark_surface() }) {
-        mut v => {
-            ui.kit.header(mut v, "hdr", "Clash 订阅爬取更新器 (Blood)", .Dark)
-            ui.kit.switch(
-                mut v,
-                "sw_crawl",
-                "自动爬取公开聚合页节点",
-                s.auto_crawl,
-                .ToggleAutoCrawl,
-                .Dark,
-            )
-            ui.kit.divider_h(mut v, "div1", .Dark)
-            ui.kit.switch(
-                mut v,
-                "sw_reload",
-                "更新后热重载 Clash (127.0.0.1:9090)",
-                s.hot_reload_clash,
-                .ToggleHotReload,
-                .Dark,
-            )
-            ui.kit.divider_h(mut v, "div2", .Dark)
-            ui.kit.text(mut v, "status", &s.status_text, .Dark)
-            ui.kit.button(
-                mut v,
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.text("hdr", "Clash 订阅爬取更新器 (Blood)", ui.StyleId.none())
+        v.text("status", s.status_text, ui.StyleId.none())
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            let crawl_label = if s.auto_crawl { "自动爬取：开" } else { "自动爬取：关" }
+            let reload_label = if s.hot_reload_clash { "热重载：开" } else { "热重载：关" }
+            v.button("sw_crawl", crawl_label, .ToggleAutoCrawl)
+            v.button("sw_reload", reload_label, .ToggleHotReload)
+            v.button(
                 "btn_update",
                 if s.is_updating { "更新中..." } else { "立即爬取并更新订阅" },
-                ui.ButtonStyle.primary(),
-                .Dark,
                 .TriggerUpdate,
             )
         }
     }
 }
 
-pub fn main() needs { std.sys.Fs, std.sys.Clock, http.Call, std.tasks.Tasks } {
-    ui.run(init, on, view)
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.run("ClashSubUpdater", 480.0, 320.0, State {}, draw, on)
+    }
 }

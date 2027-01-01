@@ -1,14 +1,14 @@
 Package {
     name: "clash_sub_core"
-    toolchain: "0.0.25"
     entry: "clash_sub_core.main"
-    caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+    ffi: Ffi { symbols: ["clash_sub_update_json"] }
 
     deps: [
         Dep {
             name: "http"
             source: .Blood
-            caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
         Dep {
             name: "yaml"
@@ -24,11 +24,5 @@ Package {
 
     test_deps: [
         Dep { name: "verify", source: .Blood, caps: [] }
-    ]
-
-    grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
