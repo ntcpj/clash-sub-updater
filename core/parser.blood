@@ -61,7 +61,7 @@ pub fn extract_links_from_page(body: str, max_links: u64) -> Vec<str> {
     for idx in 0..spans.len() {
         let sp = spans[idx]
         let raw = body[sp.lo..sp.hi].clone()
-        let u = trim_trailing_punct(raw)
+        let u = trim_trailing_punct(raw).replace("&amp;", "&")
         let lower = ascii_lower(u)
         let is_sub = lower.contains("clash")
             || lower.contains("sub")
@@ -143,11 +143,11 @@ fn parse_uri_node(
     for kv in query.split("&") {
         if (split_once(kv, "=") is .Some((k, v))) {
             if k == "sni" || k == "peer" {
-                sni = v.clone()
+                sni = url_decode_basic(v)
             } else if k == "type" {
                 net = v.clone()
             } else if k == "path" {
-                ws_path = v.clone()
+                ws_path = url_decode_basic(v)
             } else if k == "security" && v == "none" {
                 use_tls = false
             }
@@ -156,7 +156,7 @@ fn parse_uri_node(
 
     .Some(ProxyNode {
         name: url_decode_basic(fragment),
-        protocol: protocol.clone(),
+        protocol,
         server: server.trim(),
         port: port_u64.to_u16(),
         credential: cred.trim(),
@@ -336,7 +336,7 @@ pub fn deduplicate_and_filter(
     exclude_kw: Vec<str>,
 ) -> (Vec<ProxyNode>, u64) {
     let seen_keys: Set<str> = Set.new()
-    let seen_names: Map<str, u64> = Map.new()
+    let used_names: Set<str> = Set.new()
     let out: Vec<ProxyNode> = []
     let after_dedup: u64 = 0
 
@@ -352,37 +352,45 @@ pub fn deduplicate_and_filter(
         after_dedup += 1
 
         if !include_kw.is_empty() {
-            let matched = false
-            for kw in include_kw {
+            let matched = for kw in include_kw {
                 if n.name.contains(kw) {
-                    matched = true
-                    break
+                    break true
                 }
+            } else {
+                false
             }
             if !matched {
                 continue
             }
         }
-        let excluded = false
-        for kw in exclude_kw {
+        let excluded = for kw in exclude_kw {
             if !kw.is_empty() && n.name.contains(kw) {
-                excluded = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if excluded {
             continue
         }
 
-        let name = n.name.clone()
-        let count = seen_names.lookup(name) ?? 0
-        if count > 0 {
-            name = "${name} #${count + 1}"
+        let base_name = n.name.clone()
+        let name = base_name.clone()
+        if used_names.contains(name) {
+            let suffix: u64 = 2
+            while true {
+                let candidate = "${base_name} #${suffix}"
+                if !used_names.contains(candidate) {
+                    name = candidate
+                    break
+                }
+                suffix += 1
+            }
         }
-        seen_names.insert(n.name.clone(), count + 1)
+        used_names.insert(name.clone())
         out.push(ProxyNode {
             name,
-            protocol: n.protocol.clone(),
+            protocol: n.protocol,
             server: n.server.clone(),
             port: n.port,
             credential: n.credential.clone(),
@@ -458,10 +466,17 @@ fn ascii_lower(s: str) -> str {
 }
 
 fn try_base64_decode(s: str) -> Option<str> {
-    let compact = s.replace("\n", "").replace("\r", "").replace(" ", "")
+    let compact = s.replace("\n", "").replace("\r", "").replace(" ", "").replace("\t", "")
+    if compact.is_empty() {
+        return .None
+    }
     let raw = std.enc.base64_decode_vec(compact, .Standard) catch {
-        std.Malformed { .. } => std.enc.base64_decode_vec(compact, .Url) catch {
-            std.Malformed { .. } => return .None
+        std.Malformed { .. } => std.enc.base64_decode_vec(compact, .StandardNoPad) catch {
+            std.Malformed { .. } => std.enc.base64_decode_vec(compact, .Url) catch {
+                std.Malformed { .. } => std.enc.base64_decode_vec(compact, .UrlNoPad) catch {
+                    std.Malformed { .. } => return .None
+                }
+            }
         }
     }
     .Some(std.text.from_utf8(raw) catch { std.Malformed { .. } => return .None })
@@ -484,6 +499,33 @@ fn json_get_u64(json_text: str, field: str) -> Option<u64> {
     .Some(val.as_u64() catch { std.json.Bad { .. } => return .None })
 }
 
+fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
 fn url_decode_basic(s: str) -> str {
-    s.replace("%20", " ").replace("+", " ").trim()
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() {
+            if (hex_val(s.byte(i + 1)) is .Some(hi)) && (hex_val(s.byte(i + 2)) is .Some(lo)) {
+                out.push_byte((hi * 16) + lo)
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    let decoded = out.to_str() catch { std.Malformed { .. } => s.clone() }
+    decoded.trim()
 }

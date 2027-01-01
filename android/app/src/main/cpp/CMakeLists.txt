@@ -10,6 +10,8 @@ add_library(clash_jni SHARED clash_jni.c)
 
 find_library(log-lib log)
 
+target_link_options(clash_jni PRIVATE "-Wl,-z,max-page-size=16384")
+
 target_link_libraries(clash_jni
     clash_sub_core
     ${log-lib}

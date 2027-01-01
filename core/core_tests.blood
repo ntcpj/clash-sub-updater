@@ -90,8 +90,10 @@ test "write clash yaml with MemFs" {
             }
         }
         let saved = std.sys.Fs.read_text("clash_test.yaml") catch {
-            std.sys.IoError { .. } => "",
-            std.Malformed { .. } => "",
+            _ => {
+                assert false
+                return
+            }
         }
         assert saved.contains("external-controller: 127.0.0.1:9090")
         assert saved.contains("type: hysteria2")
@@ -130,4 +132,69 @@ test "parse tuic share link and render ws-opts" {
 test "empty node list falls back to DIRECT in proxy-groups" {
     let yaml_out = render_clash_yaml([])
     assert yaml_out.contains("- DIRECT")
+}
+
+test "decode unpadded base64 subscription and unpadded vmess" {
+    let vmess_json = "{\"v\":\"2\",\"ps\":\"VMess-NP\",\"add\":\"vm.example.com\",\"port\":\"443\",\"id\":\"11111111-2222-3333-4444-555555555555\",\"net\":\"ws\",\"tls\":\"tls\",\"sni\":\"cdn.example.com\",\"path\":\"/ws-vm\"}"
+    let vmess_b64 = std.enc.base64_str(std.bytes.of_str(vmess_json), .StandardNoPad)
+    let sub_plain = "vmess://${vmess_b64}\ntrojan://pw@t.example.com:443#T1"
+    let sub_b64 = std.enc.base64_str(std.bytes.of_str(sub_plain), .StandardNoPad)
+    let nodes = parse_subscription_payload(sub_b64, "nopad")
+    assert nodes.len() == 2
+    assert nodes[0].protocol == .Vmess
+    assert nodes[0].name == "VMess-NP"
+    assert nodes[1].protocol == .Trojan
+}
+
+test "percent-decode fragment, ws_path, and html amp entities" {
+    let raw = "vless://id@ws.example.com:443?type=ws&path=%2Fws%3Fed%3D2048#%F0%9F%87%AD%F0%9F%87%B0%20HK%20%232"
+    let nodes = parse_share_links(raw, "enc")
+    assert nodes.len() == 1
+    assert nodes[0].name == "🇭🇰 HK #2"
+    assert nodes[0].ws_path == "/ws?ed=2048"
+
+    let html = "<a href=\"https://example.com/api/v1/client/subscribe?token=abc&amp;flag=clash\">Sub</a>"
+    let links = extract_links_from_page(html, 5)
+    assert links.len() == 1
+    assert links[0] == "https://example.com/api/v1/client/subscribe?token=abc&flag=clash"
+}
+
+test "dedup name disambiguation avoids colliding with existing #2 name" {
+    let a = ProxyNode {
+        name: "HK", protocol: .Trojan, server: "a.example.com", port: 443,
+        credential: "1", cipher: "auto", network: "tcp", tls: true, sni: "", ws_path: "", source_tag: "t",
+    }
+    let b = ProxyNode {
+        name: "HK #2", protocol: .Trojan, server: "b.example.com", port: 443,
+        credential: "2", cipher: "auto", network: "tcp", tls: true, sni: "", ws_path: "", source_tag: "t",
+    }
+    let c = ProxyNode {
+        name: "HK", protocol: .Trojan, server: "c.example.com", port: 443,
+        credential: "3", cipher: "auto", network: "tcp", tls: true, sni: "", ws_path: "", source_tag: "t",
+    }
+    let (out, dedup_cnt) = deduplicate_and_filter([a, b, c], [], [])
+    assert dedup_cnt == 3
+    assert out.len() == 3
+    assert out[0].name == "HK"
+    assert out[1].name == "HK #2"
+    assert out[2].name == "HK #3"
+}
+
+test "render_clash_yaml quotes ipv6 server and escapes control chars" {
+    let node = ProxyNode {
+        name: "Bad\nName\t\"Q\"\\",
+        protocol: .Vless,
+        server: "[2001:db8::1]",
+        port: 443,
+        credential: "uuid",
+        cipher: "auto",
+        network: "ws",
+        tls: true,
+        sni: "sni.example.com",
+        ws_path: "/ws",
+        source_tag: "t",
+    }
+    let y = render_clash_yaml([node])
+    assert y.contains("server: \"2001:db8::1\"")
+    assert y.contains("name: \"Bad\\nName\\t\\\"Q\\\"\\\\\"")
 }

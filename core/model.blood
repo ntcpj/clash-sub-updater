@@ -3,7 +3,7 @@ namespace clash_sub_core
 /// 端口号约束：1..65535（Blood 细化类型）
 pub type Port = u16 where self >= 1 && self <= 65535
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Show, Copy)
 pub enum NodeProtocol {
     Vmess,
     Vless,
@@ -30,7 +30,7 @@ pub struct ProxyNode {
     pub source_tag: str,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Show, Copy)
 pub struct SubUserInfo {
     pub upload_bytes: u64,
     pub download_bytes: u64,

@@ -67,41 +67,74 @@ pub fn render_clash_yaml(nodes: Vec<ProxyNode>) -> str {
 
 fn format_proxy_yaml(n: ProxyNode) -> str {
     let safe_name = escape_yaml(n.name)
+    let safe_server = escape_yaml(strip_ipv6_brackets(n.server))
+    let safe_cred = escape_yaml(n.credential)
+    let safe_cipher = escape_yaml(n.cipher)
+    let safe_net = escape_yaml(n.network)
+    let safe_sni = escape_yaml(n.sni)
     let ws_opts = if n.network == "ws" {
-        ", ws-opts: { path: \"${escape_yaml(n.ws_path)}\", headers: { Host: \"${escape_yaml(n.sni)}\" } }"
+        ", ws-opts: { path: \"${escape_yaml(n.ws_path)}\", headers: { Host: \"${safe_sni}\" } }"
     } else {
         ""
     }
     match n.protocol {
         .Vmess => {
-            "  - { name: \"${safe_name}\", type: vmess, server: ${n.server}, port: ${n.port}, uuid: ${n.credential}, alterId: 0, cipher: ${n.cipher}, tls: ${n.tls}, network: ${n.network}${ws_opts} }\n"
+            "  - { name: \"${safe_name}\", type: vmess, server: \"${safe_server}\", port: ${n.port}, uuid: \"${safe_cred}\", alterId: 0, cipher: \"${safe_cipher}\", tls: ${n.tls}, network: \"${safe_net}\"${ws_opts} }\n"
         }
         .Vless => {
-            "  - { name: \"${safe_name}\", type: vless, server: ${n.server}, port: ${n.port}, uuid: ${n.credential}, tls: ${n.tls}, network: ${n.network}, servername: \"${escape_yaml(n.sni)}\"${ws_opts} }\n"
+            "  - { name: \"${safe_name}\", type: vless, server: \"${safe_server}\", port: ${n.port}, uuid: \"${safe_cred}\", tls: ${n.tls}, network: \"${safe_net}\", servername: \"${safe_sni}\"${ws_opts} }\n"
         }
         .Trojan => {
-            "  - { name: \"${safe_name}\", type: trojan, server: ${n.server}, port: ${n.port}, password: \"${escape_yaml(n.credential)}\", sni: \"${escape_yaml(n.sni)}\" }\n"
+            "  - { name: \"${safe_name}\", type: trojan, server: \"${safe_server}\", port: ${n.port}, password: \"${safe_cred}\", sni: \"${safe_sni}\" }\n"
         }
         .Shadowsocks => {
-            "  - { name: \"${safe_name}\", type: ss, server: ${n.server}, port: ${n.port}, cipher: ${n.cipher}, password: \"${escape_yaml(n.credential)}\" }\n"
+            "  - { name: \"${safe_name}\", type: ss, server: \"${safe_server}\", port: ${n.port}, cipher: \"${safe_cipher}\", password: \"${safe_cred}\" }\n"
         }
         .Hysteria2 => {
-            "  - { name: \"${safe_name}\", type: hysteria2, server: ${n.server}, port: ${n.port}, password: \"${escape_yaml(n.credential)}\", sni: \"${escape_yaml(n.sni)}\" }\n"
+            "  - { name: \"${safe_name}\", type: hysteria2, server: \"${safe_server}\", port: ${n.port}, password: \"${safe_cred}\", sni: \"${safe_sni}\" }\n"
         }
         .Tuic => {
-            "  - { name: \"${safe_name}\", type: tuic, server: ${n.server}, port: ${n.port}, uuid: ${n.credential}, sni: \"${escape_yaml(n.sni)}\" }\n"
+            "  - { name: \"${safe_name}\", type: tuic, server: \"${safe_server}\", port: ${n.port}, uuid: \"${safe_cred}\", sni: \"${safe_sni}\" }\n"
         }
         .Socks5 => {
-            "  - { name: \"${safe_name}\", type: socks5, server: ${n.server}, port: ${n.port} }\n"
+            "  - { name: \"${safe_name}\", type: socks5, server: \"${safe_server}\", port: ${n.port} }\n"
         }
         .Http => {
-            "  - { name: \"${safe_name}\", type: http, server: ${n.server}, port: ${n.port}, tls: ${n.tls} }\n"
+            "  - { name: \"${safe_name}\", type: http, server: \"${safe_server}\", port: ${n.port}, tls: ${n.tls} }\n"
         }
     }
 }
 
+fn strip_ipv6_brackets(host: str) -> str {
+    let trimmed = host.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("[") && trimmed.ends_with("]") {
+        trimmed[1..(trimmed.len() - 1)].clone()
+    } else {
+        trimmed
+    }
+}
+
 fn escape_yaml(s: str) -> str {
-    s.replace("\\", "\\\\").replace("\"", "\\\"")
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b < 0x20 || b == 0x7f {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
 }
 
 /// 写入 Clash 配置文件
@@ -128,7 +161,7 @@ pub fn reload_clash_controller(
         base
     }
     let endpoint = "${clean_base}/configs?force=true"
-    let payload = "{\"path\":\"${escape_yaml(config_path)}\"}"
+    let payload = "{\"path\":${std.json.encode<str>(config_path)}}"
     let req = http.ClientRequest.put(endpoint)
         .with_json_body(payload)
         .with_timeout(http.ClientTimeout { total_ms: 5_000 })

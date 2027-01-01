@@ -92,6 +92,11 @@ fun ClashUpdaterScreen() {
             .apply()
     }
 
+    LaunchedEffect(clashApiUrl, clashSecret) {
+        kotlinx.coroutines.delay(400)
+        persistAll()
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(title = { Text("Clash 订阅爬取更新器 (Blood)") })
@@ -171,28 +176,40 @@ fun ClashUpdaterScreen() {
                                 Text(if (isUpdating) "爬取更新中..." else "爬取并更新订阅")
                             }
                             OutlinedButton(onClick = {
-                                val file = File(context.filesDir, "clash_config.yaml")
-                                if (file.exists()) {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("clash_config", file.readText()))
-                                    Toast.makeText(context, "已复制配置 YAML 到剪贴板", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "尚未生成配置文件", Toast.LENGTH_SHORT).show()
+                                scope.launch {
+                                    val yamlText = withContext(Dispatchers.IO) {
+                                        val file = File(context.filesDir, "clash_config.yaml")
+                                        if (file.exists()) file.readText() else null
+                                    }
+                                    if (yamlText != null) {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("clash_config", yamlText))
+                                        Toast.makeText(context, "已复制配置 YAML 到剪贴板", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "尚未生成配置文件", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }) {
                                 Text("复制 YAML")
                             }
                             OutlinedButton(onClick = {
-                                val file = File(context.filesDir, "clash_config.yaml")
-                                if (!file.exists()) {
-                                    Toast.makeText(context, "尚未生成配置文件", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    val ok = exportYamlToDownloads(context, file.readText())
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) "已导出至 Download/clash_config.yaml" else "导出失败",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        val file = File(context.filesDir, "clash_config.yaml")
+                                        if (!file.exists()) {
+                                            "missing"
+                                        } else if (exportYamlToDownloads(context, file.readText())) {
+                                            "ok"
+                                        } else {
+                                            "fail"
+                                        }
+                                    }
+                                    val msg = when (result) {
+                                        "missing" -> "尚未生成配置文件"
+                                        "ok" -> "已导出至 Download/clash_config.yaml"
+                                        else -> "导出失败（Android 9 请在应用设置中授予存储权限）"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                 }
                             }) {
                                 Text("导出文件")
@@ -234,7 +251,7 @@ fun ClashUpdaterScreen() {
                 }
             }
 
-            itemsIndexed(subs) { idx, item ->
+            itemsIndexed(subs, key = { idx, item -> "sub_${idx}_${item.url}" }) { idx, item ->
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(10.dp).fillMaxWidth(),
@@ -281,7 +298,7 @@ fun ClashUpdaterScreen() {
                 }
             }
 
-            itemsIndexed(crawlers) { idx, item ->
+            itemsIndexed(crawlers, key = { idx, item -> "crawl_${idx}_${item.pageUrl}" }) { idx, item ->
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(10.dp).fillMaxWidth(),
@@ -311,7 +328,7 @@ fun ClashUpdaterScreen() {
                 Text("Clash / Mihomo 控制器与定时", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(
                     value = clashApiUrl,
-                    onValueChange = { clashApiUrl = it; persistAll() },
+                    onValueChange = { clashApiUrl = it },
                     label = { Text("External Controller URL") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -319,7 +336,7 @@ fun ClashUpdaterScreen() {
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = clashSecret,
-                    onValueChange = { clashSecret = it; persistAll() },
+                    onValueChange = { clashSecret = it },
                     label = { Text("Controller Secret (可选)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -353,23 +370,33 @@ fun ClashUpdaterScreen() {
 }
 
 private fun loadSubs(raw: String?): List<SubItem> {
-    val arr = JSONArray(raw ?: "[]")
-    return buildList {
-        for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            add(SubItem(obj.getString("name"), obj.getString("url"), obj.optBoolean("enabled", true)))
+    return runCatching {
+        val arr = JSONArray(raw ?: "[]")
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val url = obj.optString("url")
+                if (url.isNotBlank()) {
+                    add(SubItem(obj.optString("name"), url, obj.optBoolean("enabled", true)))
+                }
+            }
         }
-    }
+    }.getOrDefault(emptyList())
 }
 
 private fun loadCrawlers(raw: String?): List<CrawlerItem> {
-    val arr = JSONArray(raw ?: "[]")
-    return buildList {
-        for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            add(CrawlerItem(obj.getString("name"), obj.getString("pageUrl"), obj.optBoolean("enabled", true)))
+    return runCatching {
+        val arr = JSONArray(raw ?: "[]")
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val pageUrl = obj.optString("pageUrl")
+                if (pageUrl.isNotBlank()) {
+                    add(CrawlerItem(obj.optString("name"), pageUrl, obj.optBoolean("enabled", true)))
+                }
+            }
         }
-    }
+    }.getOrDefault(emptyList())
 }
 
 private fun exportYamlToDownloads(context: Context, yamlText: String): Boolean {

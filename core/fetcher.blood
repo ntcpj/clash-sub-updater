@@ -28,12 +28,16 @@ pub fn fetch_url_with_timeout(
         idle_ms: timeout_ms,
     })
 
-    let resp = http.Client.execute(req) catch { _ => return .Err("http_request_failed") }
+    let resp = http.execute_with_redirects(req, http.RedirectConfig {}) catch {
+        err => return .Err(http.ClientError.describe(err))
+    }
     if !resp.is_ok() {
         return .Err("http_status_${resp.status}")
     }
     let info_hdr = resp.header("subscription-userinfo") ?? ""
-    let body = resp.text() catch { _ => return .Err("invalid_utf8_body") }
+    let body = resp.text() catch {
+        err => return .Err(http.ClientError.describe(err))
+    }
     .Ok((body, info_hdr))
 }
 
