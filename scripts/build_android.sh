@@ -13,7 +13,8 @@ fi
 
 cd "$ROOT_DIR"
 
-echo "[2/4] Running blood check & blood test..."
+echo "[2/4] Fetching dependencies, running blood check & blood test..."
+blood pkg fetch
 blood check
 blood test
 
